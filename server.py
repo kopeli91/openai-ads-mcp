@@ -14,6 +14,8 @@ Read-only guard: Ads Manager keys have no read-only option, so this server is th
 guard. Every call goes through `_get`, except `conversions`, which uses
 POST /conversions/insights. The docs describe that endpoint only as a way to
 retrieve conversion counts, so it is treated as a query; nothing else POSTs.
+The API key has full access (Ads Manager has no read-only keys), so this code is the
+only guard: never add a generic POST/PATCH/DELETE helper or a tool that takes a path.
 
 Verified against a live account:
   - spend is in account-currency decimals, NOT micros (clicks x cpc = spend).
@@ -21,6 +23,7 @@ Verified against a live account:
 """
 import json
 import os
+import re
 import time
 from datetime import date, timedelta
 
@@ -50,12 +53,15 @@ def _key() -> str:
 
 
 def _get(path: str, params=None) -> dict:
-    r = requests.get(
-        f"{BASE}{path}",
-        headers={"Authorization": f"Bearer {_key()}"},
-        params=params,
-        timeout=60,
-    )
+    try:
+        r = requests.get(
+            f"{BASE}{path}",
+            headers={"Authorization": f"Bearer {_key()}"},
+            params=params,
+            timeout=60,
+        )
+    except requests.RequestException as e:
+        raise RuntimeError(f"GET {path} failed: {type(e).__name__}") from None
     if not r.ok:
         raise RuntimeError(f"GET {path} -> {r.status_code}: {r.text[:500]}")
     return r.json()
@@ -72,6 +78,18 @@ def _list_all(path: str, params: list) -> list:
             break
         after = res.get("last_id")
     return out
+
+
+SCOPES = {"ad_account", "campaign", "ad_group", "ad"}
+RE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
+
+def _id(value: str, what: str) -> str:
+    """IDs only ever contain letters, digits, - and _; anything else could inject into a URL."""
+    value = str(value).strip()
+    if not RE_ID.fullmatch(value):
+        raise RuntimeError(f"Invalid {what}: {value[:60]!r}")
+    return value
 
 
 def _date_range(since: str, until: str) -> str:
@@ -113,7 +131,7 @@ def campaigns(status: str = "all", serving_issues: bool = False) -> list:
 @mcp.tool()
 def ad_groups(campaign_id: str, serving_issues: bool = False) -> list:
     """Ad groups in one campaign. serving_issues also adds bid_too_low and serving issues."""
-    params = [("campaign_id", campaign_id), ("limit", 500)]
+    params = [("campaign_id", _id(campaign_id, "campaign_id")), ("limit", 500)]
     if serving_issues:
         params += [("include[]", "serving_issues"), ("include[]", "bid_too_low")]
     return _list_all("/ad_groups", params)
@@ -122,7 +140,7 @@ def ad_groups(campaign_id: str, serving_issues: bool = False) -> list:
 @mcp.tool()
 def ads(ad_group_id: str, serving_issues: bool = False) -> list:
     """Ads in one ad group, with the nested creative (title, body, image_url, target_url)."""
-    params = [("ad_group_id", ad_group_id), ("limit", 500)]
+    params = [("ad_group_id", _id(ad_group_id, "ad_group_id")), ("limit", 500)]
     if serving_issues:
         params.append(("include[]", "serving_issues"))
     return _list_all("/ads", params)
@@ -173,9 +191,11 @@ def insights(
         params.append(("segments[]", segment))
     if campaign_ids:
         params.append(("filters[]", json.dumps(
-            {"field": "campaign.id", "operator": "IN", "value": campaign_ids})))
+            {"field": "campaign.id", "operator": "IN", "value": [_id(c, "campaign_id") for c in campaign_ids]})))
 
-    path = "/ad_account/insights" if scope == "ad_account" else f"/{scope}s/{scope_id}/insights"
+    if scope not in SCOPES:
+        raise RuntimeError(f"scope must be one of: {', '.join(sorted(SCOPES))}")
+    path = "/ad_account/insights" if scope == "ad_account" else f"/{scope}s/{_id(scope_id, 'scope_id')}/insights"
     rows = _list_all(path, params)
     return {"since": since, "until": until, "aggregation_level": lvl, "rows": rows}
 
@@ -209,12 +229,15 @@ def conversions(
     }
     if entity_ids:
         body["entity_ids"] = entity_ids
-    r = requests.post(
-        f"{BASE}/conversions/insights",
-        headers={"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"},
-        json=body,
-        timeout=60,
-    )
+    try:
+        r = requests.post(
+            f"{BASE}/conversions/insights",
+            headers={"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"},
+            json=body,
+            timeout=60,
+        )
+    except requests.RequestException as e:
+        raise RuntimeError(f"POST /conversions/insights failed: {type(e).__name__}") from None
     if not r.ok:
         raise RuntimeError(f"POST /conversions/insights -> {r.status_code}: {r.text[:500]}")
     return {"since": since, "until": until, **r.json()}
@@ -231,7 +254,7 @@ def change_history(days: int = 14, campaign_id: str = "", limit: int = 100) -> l
         ("limit", min(max(limit, 1), 100)),
     ]
     if campaign_id:
-        params.append(("campaign_id", campaign_id))
+        params.append(("campaign_id", _id(campaign_id, "campaign_id")))
     return _list_all("/audit_logs", params)
 
 
