@@ -12,10 +12,13 @@ OpenAI has no official ads MCP. The Advertiser API lives at https://api.ads.open
 ## Step 2: Save the key without pasting it into chat
 Never paste the key into Claude, docs or messages. Save it with a hidden input dialog instead. On macOS:
 
-  umask 077; mkdir -p ~/.openai-ads && chmod 700 ~/.openai-ads
-  KEY=$(osascript -e 'text returned of (display dialog "Paste OpenAI Ads API key" default answer "" with hidden answer)') && echo "OPENAI_ADS_API_KEY=$KEY" > ~/.openai-ads/openai_ads.env && chmod 600 ~/.openai-ads/openai_ads.env && unset KEY
+  ( umask 077; mkdir -p ~/.openai-ads && chmod 700 ~/.openai-ads && touch ~/.openai-ads/openai_ads.env
+    KEY=$(osascript -e 'text returned of (display dialog "Paste OpenAI Ads API key" default answer "" with hidden answer)') &&
+    { grep -v '^OPENAI_ADS_API_KEY=' ~/.openai-ads/openai_ads.env; echo "OPENAI_ADS_API_KEY=$KEY"; } > ~/.openai-ads/openai_ads.env.new &&
+    chmod 600 ~/.openai-ads/openai_ads.env.new && mv ~/.openai-ads/openai_ads.env.new ~/.openai-ads/openai_ads.env &&
+    echo "Key saved" || echo "Cancelled. Nothing was changed." )
 
-`umask 077` makes the file private from the moment it's created. On other systems, use `umask 077` and `read -s KEY` in a terminal. Don't use pbpaste: the clipboard often still holds the command you just copied, not the key.
+Run it as ONE block. The parentheses keep `umask 077` (private files) inside the block, and only the key line is replaced, so it also works for swapping in a new key. On other systems, do the same with `read -s KEY`. Don't use pbpaste: the clipboard often still holds the command you just copied, not the key.
 
 To keep the key somewhere else, set OPENAI_ADS_SECRETS_DIR to that folder.
 
